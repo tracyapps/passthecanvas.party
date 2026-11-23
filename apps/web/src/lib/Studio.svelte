@@ -10,11 +10,12 @@
 -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { CANVAS_SHAPES, INITIALS_COLORS, durationText, creditLine, moveInOrder, roundsFor, turnLengthText, type DeviceScreen, type CanvasShape, type OrderMode, type Piece } from '@ptc/shared';
+  import { CANVAS_SHAPES, INITIALS_COLORS, durationText, creditLine, moveInOrder, roundsFor, turnLengthText, type DeviceScreen, type CanvasShape, type LinkRole, type OrderMode, type Piece } from '@ptc/shared';
   import type { PartyConnection } from './party/connection.svelte';
   import { Call } from './call/call.svelte';
   import CallDock from './call/CallDock.svelte';
-  import VideoTile from './call/VideoTile.svelte';
+  import RoomStrip from './room/RoomStrip.svelte';
+  import { canPopOut, popOut } from './room/popout';
   import PaintingTable from './canvas/PaintingTable.svelte';
   import StudioPanel from './canvas/StudioPanel.svelte';
   import TimerDial from './ui/TimerDial.svelte';
@@ -24,6 +25,7 @@
   import type { GalleryPiece } from './room/leanLayout';
   import TimingControls from './party/TimingControls.svelte';
   import DevicesDialog from './party/DevicesDialog.svelte';
+  import LeaveDialog from './party/LeaveDialog.svelte';
   import { accountRequest, accountState } from './account/account.svelte';
   import { studio } from './account/studio/studio.svelte';
   import { partyUrl } from './party/origin';
@@ -34,13 +36,25 @@
   // canvas comes out when the host starts the game.
   let view = $state<'paint' | 'room' | 'gallery'>('room');
   let table: PaintingTable | undefined = $state();
+  /** People: the room strip (everyone at their seats). On by default on roomy screens. */
   let guestsOpen = $state(innerWidth > 1100);
+  /** Where the strip sits: along the top of the table, or in a small movable window. */
+  let stripMode = $state<'top' | 'corner' | 'window'>('top');
+  /** Closes the pop-out window, while it's open. */
+  let closePopOut: (() => void) | null = null;
+  /** The room opens turned toward this seat (from a tap on someone in the strip). */
+  let focusSpot = $state<string | null>(null);
   let revealOpen = $state(true);
-  let setupOpen = $state(true);
+  // The host's setup opens by itself on roomy screens; on a phone it waits in the Menu (This party).
+  let setupOpen = $state(innerWidth > 700);
   let timingOpen = $state(false);
   let notesOpen = $state(false);
   let radioOpen = $state(false);
   let devicesOpen = $state(false);
+  /** Open the devices dialog straight to one job's link code ("Video and room on my phone"). */
+  let devicesStart = $state<LinkRole | null>(null);
+  /** The leave / end / hand-off question is showing. */
+  let leaveMode = $state<'leave' | 'handoff' | null>(null);
   /** Late joiners (and the reveal) pick a canvas to look at. */
   let watchedId = $state<string | null>(null);
   /** The piece opened in the reveal's detail view. */
@@ -70,7 +84,8 @@
   // Seat views: the room as seen from your own seat, when one has been rendered
   // (studio/scripts/seat_views.py writes seats/index.json). Otherwise, the middle.
   let seatIds = $state<string[]>([]);
-  let fromSeat = $state(true);
+  // Start from the middle of the room: a wide look at everyone. "Your seat" is one tap away.
+  let fromSeat = $state(false);
   $effect(() => {
     const url = `/studio/${room}/seats/index.json`;
     fetch(url)
@@ -274,8 +289,9 @@
   }
 
   /** Device assignments stay available while looking at either the room or canvas. */
-  function openDevices(open: boolean) {
+  function openDevices(open: boolean, start: LinkRole | null = null) {
     devicesOpen = open;
+    devicesStart = open ? start : null;
     if (open) setupOpen = inviteOpen = timingOpen = false;
   }
 
@@ -337,12 +353,6 @@
     party.send({ type: 'setPaused', paused: !game.paused });
   }
 
-  /** Camera ↔ avatar, any time: tell the party, then the call. */
-  function swapPresence() {
-    const next = me?.presence === 'camera' ? 'avatar' : 'camera';
-    party.send({ type: 'setPresence', presence: next });
-    party.announcement = next === 'camera' ? 'Camera on.' : 'Camera off. Your avatar is showing.';
-  }
 
   function nameOf(id: string) {
     return names[id] ?? 'Guest';
@@ -366,6 +376,99 @@
   function closeMenu() {
     document.getElementById('table-actions')?.hidePopover();
   }
+
+  /** Everyone else at the party (for handing off hosting). */
+  let others = $derived(game?.members.filter((m) => m.id !== party.youId) ?? []);
+
+  /** The lobby's one line: what you should do now. */
+  let lobbyNote = $derived(
+    !game ? ''
+      : !me?.spotId ? 'Pick a seat in the room. Where you sit sets who you pass to.'
+      : isHost ? `You're seated. Start when everyone's here. ${game.order.length} ${game.order.length === 1 ? 'artist' : 'artists'} so far.`
+      : `You're seated. Waiting for the host to start · ${turnLengthText(game.turnSeconds)} turns · ${roundsFor(game.order.length, game.timing.laps)} rounds`
+  );
+
+  /** Your camera, as the dock shows it: the call's camera when you're in it, otherwise your camera/avatar choice. */
+  let cameraOn = $derived(holdsCall && call.status === 'in-call' ? call.camOn : me?.presence === 'camera');
+  /**
+   * The dock's camera button: camera on or off, and tell the party (others
+   * see your avatar while it's off). It never touches your microphone.
+   */
+  function toggleCamera() {
+    const next = cameraOn ? 'avatar' : 'camera';
+    appliedPresence = next; // the camera is switched right here, so the presence effect leaves the call alone
+    party.send({ type: 'setPresence', presence: next });
+    if (holdsCall && call.status === 'in-call' && call.camOn !== (next === 'camera')) void call.toggleCam();
+    party.announcement = next === 'camera' ? 'Video on.' : 'Video off. Your avatar is showing.';
+  }
+
+  // Becoming the host mid-party (someone handed it to you, or the host left):
+  // say so on screen for a few seconds, not just to screen readers.
+  let hostToast = $state(false);
+  let wasHost: boolean | null = null;
+  $effect(() => {
+    const now = isHost;
+    if (wasHost === false && now) {
+      hostToast = true;
+      setTimeout(() => (hostToast = false), 7000);
+    }
+    wasHost = now;
+  });
+
+  /**
+   * The strip in its own window, on top of everything (Chrome/Edge). Its
+   * props are getters, so it stays live as people move and paint.
+   */
+  async function openStripWindow() {
+    if (!game) return;
+    closePopOut?.();
+    const props = {
+      get roomBase() { return `/studio/${room}`; },
+      get members() { return game?.members ?? []; },
+      get youId() { return party.youId; },
+      get videos() { return roomVideos; },
+      get looks() { return party.looks; },
+      get painting() { return game?.phase === 'painting' ? Object.keys(game.assignments).filter((id) => !game!.passed.includes(id)) : []; },
+      get passed() { return game?.phase === 'painting' ? game.passed : []; },
+      height: 150,
+      onlook: (spotId: string) => { window.focus(); lookAtSeat(spotId); }
+    };
+    try {
+      closePopOut = await popOut(RoomStrip, props, () => {
+        closePopOut = null;
+        if (stripMode === 'window') stripMode = 'top';
+      });
+      if (closePopOut) { guestsOpen = true; stripMode = 'window'; }
+    } catch {
+      party.announcement = 'The browser did not open the window. Try again from the Menu.';
+    }
+  }
+  function setStrip(mode: 'top' | 'corner' | 'hidden') {
+    if (stripMode === 'window') closePopOut?.();
+    guestsOpen = mode !== 'hidden';
+    if (mode !== 'hidden') stripMode = mode;
+  }
+  onDestroy(() => closePopOut?.());
+
+  /** Tap someone in the strip: open the room (from the middle) turned toward their seat. */
+  function lookAtSeat(spotId: string) {
+    focusSpot = spotId;
+    fromSeat = false;
+    showScreen('room');
+  }
+
+  function handOff(memberId: string, thenLeave: boolean) {
+    party.send({ type: 'makeHost', memberId });
+    leaveMode = null;
+    if (thenLeave) leave();
+    else party.announcement = `${nameOf(memberId)} is the host now.`;
+  }
+
+  function endParty() {
+    leaveMode = null;
+    call.leave();
+    party.send({ type: 'endParty' });
+  }
   const ORDER_LABELS: Record<OrderMode, string> = { seats: 'By seat, clockwise', random: 'Random circle', custom: 'Custom' };
 </script>
 
@@ -373,6 +476,133 @@
 <div class="studio">
   <!-- One heading names the page for screen readers; the party strip shows the same name visually. -->
   <header class="sr-only"><h1>Pass the Canvas party{game ? `: ${game.partyId}` : ''}. {view === 'room' ? 'The room' : view === 'gallery' ? 'The gallery' : 'Your painting table'}</h1></header>
+
+  <!--
+    The party's three shelves (see docs/UX-AUDIT.md):
+    - Top bar = the game: where you are · what's happening · your one next step.
+    - Dock = you and your people (CallDock).
+    - Menu = occasional things, same order everywhere, Leave last.
+    The bar snippets are shared by the room view and the painting table.
+  -->
+  {#snippet barPlace()}
+    {#if game}
+      <p class="tape" title="Party name">{game.partyId}</p>
+      <div class="where" role="group" aria-label="Where you are">
+        <button type="button" aria-pressed={view === 'room'} onclick={() => showScreen('room')}>Room</button>
+        <button type="button" aria-pressed={view === 'paint'} onclick={() => showScreen('canvas')}>Canvas</button>
+      </div>
+    {/if}
+  {/snippet}
+
+  {#snippet barStatus()}
+    {#if game}
+      {#if game.phase === 'lobby'}
+        <p class="note" role="status">{lobbyNote}</p>
+        <label class="inline">Your canvas
+          <select value={me?.canvasShape ?? 'classic'} onchange={(event) => party.send({ type: 'setMyCanvas', shape: event.currentTarget.value as CanvasShape })}>
+            {#each Object.entries(CANVAS_SHAPES) as [id, shape] (id)}<option value={id}>{shape.name}</option>{/each}
+          </select>
+        </label>
+      {:else if game.phase === 'painting' || game.phase === 'passing'}
+        <p class="round">Round <strong>{game.round}</strong> of {game.totalRounds}<span class="whose">{whose(viewPiece)}</span></p>
+        <TimerDial secondsLeft={game.secondsLeft} totalSeconds={game.turnSeconds} label={timerLabel} />
+        {#if isHost && game.phase === 'painting' && !game.overtime && !timerNeverRan}
+          <!-- Pause and resume stay one tap away for the host, quietly beside the clock. -->
+          <button type="button" class="quiet" onclick={toggleTimer}>{game.paused ? 'Resume' : 'Pause'}<span class="sr-only"> the timer</span></button>
+        {:else if !isHost && game.paused && game.phase === 'painting' && !game.overtime}
+          <p class="note wide-only">{timerNeverRan ? 'The host starts the timer soon. You can paint now.' : 'The host paused the timer.'}</p>
+        {/if}
+        {#if game.plannedEndAt}<p class="note wide-only">Wraps up around {new Date(game.plannedEndAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</p>{/if}
+        {#if me?.watching && game.pieces.length}
+          <label class="inline">Watching
+            <select value={viewId} onchange={(event) => (watchedId = event.currentTarget.value)}>
+              {#each game.pieces as piece (piece.id)}<option value={piece.id}>{piece.ownerName}'s canvas</option>{/each}
+            </select>
+          </label>
+        {/if}
+      {:else if game.phase === 'reveal'}
+        <p class="note">All rounds done. Here's what you made.</p>
+      {/if}
+    {/if}
+  {/snippet}
+
+  {#snippet barAction()}
+    <!-- One main button at a time, chosen by the moment. -->
+    {#if game}
+      {#if game.phase === 'lobby'}
+        {#if !me?.spotId && view !== 'room'}
+          <button type="button" class="primary" onclick={() => showScreen('room')}>Pick a seat</button>
+        {:else if isHost && me?.spotId}
+          <button type="button" class="primary" onclick={() => party.send({ type: 'start' })}>Start the game</button>
+        {/if}
+      {:else if game.phase === 'painting'}
+        {#if isHost && game.paused && timerNeverRan && !game.overtime}
+          <!-- The game starts paused: the host starts the clock when everyone's ready. -->
+          <button type="button" class="primary" onclick={toggleTimer}>Start the timer</button>
+          {#if party.isPainting}<button type="button" class="secondary" onclick={pass}>Pass the canvas</button>{/if}
+        {:else if party.isPainting}
+          <button type="button" class="primary" class:nudge={game.overtime} onclick={pass}>Pass the canvas</button>
+        {:else if party.myCanvasId}
+          <p class="note" role="status">Waiting for {waitingCount} {waitingCount === 1 ? 'artist' : 'artists'}</p>
+        {/if}
+        {#if isHost && waitingCount > 0 && (game.overtime || !party.isPainting)}
+          <button type="button" class="secondary" onclick={() => party.send({ type: 'passEveryone' })}>Pass everyone on</button>
+        {/if}
+      {:else if game.phase === 'reveal'}
+        <button type="button" class="primary" onclick={() => { showScreen('canvas'); revealOpen = true; }}>See the finished pieces</button>
+      {/if}
+    {/if}
+  {/snippet}
+
+  {#snippet partyMenu()}
+    {#if game}
+      <div class="menu-group">
+        <h2>This party</h2>
+        {#if isHost && game.phase === 'lobby'}<button type="button" onclick={() => { setupOpen = true; closeMenu(); }}>Party setup…</button>{/if}
+        {#if isHost && (game.phase === 'painting' || game.phase === 'passing')}<button type="button" onclick={() => { timingOpen = true; closeMenu(); }}>Timing…</button>{/if}
+        <button type="button" onclick={() => { inviteOpen = true; closeMenu(); }}>Invite people…</button>
+        {#if artwork.length}<button type="button" onclick={() => { view = 'gallery'; closeMenu(); }}>Open the gallery</button>{/if}
+        {#if isHost && others.some((m) => !m.away)}<button type="button" onclick={() => { leaveMode = 'handoff'; closeMenu(); }}>Hand off hosting…</button>{/if}
+      </div>
+    {/if}
+  {/snippet}
+
+  {#snippet roomStrip(height: number)}
+    {#if game}
+      <RoomStrip roomBase={`/studio/${room}`} members={game.members} youId={party.youId} videos={roomVideos} looks={party.looks}
+        painting={game.phase === 'painting' ? Object.keys(game.assignments).filter((id) => !game.passed.includes(id)) : []}
+        passed={game.phase === 'painting' ? game.passed : []}
+        {height} onlook={lookAtSeat} />
+    {/if}
+  {/snippet}
+  {#snippet topStrip()}{@render roomStrip(innerWidth < 700 ? 88 : 120)}{/snippet}
+
+  {#snippet partyViewMenu()}
+    <fieldset class="menu-choice">
+      <legend>People (the room strip)</legend>
+      <label><input type="radio" name="strip" checked={guestsOpen && stripMode === 'top'} onchange={() => setStrip('top')} /> Along the top</label>
+      <label><input type="radio" name="strip" checked={guestsOpen && stripMode === 'corner'} onchange={() => setStrip('corner')} /> In a small window</label>
+      {#if canPopOut()}<label><input type="radio" name="strip" checked={guestsOpen && stripMode === 'window'} onchange={() => { closeMenu(); void openStripWindow(); }} /> In its own window, on top of everything</label>{/if}
+      <label><input type="radio" name="strip" checked={!guestsOpen} onchange={() => setStrip('hidden')} /> Hidden</label>
+    </fieldset>
+  {/snippet}
+
+  {#snippet partyDevicesMenu()}
+    <div class="menu-group">
+      <h2>Devices</h2>
+      <button type="button" onclick={() => { openDevices(true, 'room'); closeMenu(); }}>Video and room on my phone…</button>
+      <button type="button" onclick={() => { openDevices(true, 'canvas'); closeMenu(); }}>Paint on a tablet…</button>
+      <button type="button" onclick={() => { openDevices(true); closeMenu(); }}>All my devices…</button>
+      {#if holdsCall && call.status === 'in-call'}
+        <label class="menu-check"><input type="checkbox" checked={call.saveData} onchange={(event) => call.setSaveData(event.currentTarget.checked)} /> Save data: hide guests' video, keep their voices</label>
+      {/if}
+    </div>
+  {/snippet}
+
+  {#snippet partyMenuEnd()}
+    <button type="button" onclick={() => { leaveMode = 'leave'; closeMenu(); }}>{isHost ? 'Leave or end the party…' : 'Leave the party…'}</button>
+  {/snippet}
+
   {#if view === 'gallery' && game}
     <!-- Loaded only when opened: the gallery shares the 360° viewer. -->
     {#await import('./room/Gallery.svelte')}
@@ -385,34 +615,22 @@
   {:else if view === 'room'}
     <!-- The painting table (hidden now) has its own <main>; the room is this view's main area. -->
     <main class="room-main">
+      {#if game}
+        <header class="room-bar">
+          <div class="bar-place">{@render barPlace()}</div>
+          <div class="bar-status">{@render barStatus()}</div>
+          <div class="bar-action">{@render barAction()}<button type="button" class="menu-button" popovertarget="table-actions" aria-label="Menu">Menu</button></div>
+        </header>
+      {/if}
     <!-- Loaded only when opened: the 360° viewer (three.js) is the heaviest part of the app. -->
     {#await import('./room/RoomView.svelte')}
       <p class="loading">Opening the room…</p>
     {:then { default: RoomView }}
-      <!-- The room is where a party starts: find a seat, say hello, and the host starts the game from here. -->
-      {#if game}
-        <div class="room-bar">
-          <p class="tape">{game.partyId}</p>
-          {#if game.phase === 'lobby'}
-            <p class="note" role="status">{me?.spotId ? `You're seated. ${isHost ? 'Start the game when everyone is here.' : 'The host starts the game when everyone is here.'}` : 'Pick a seat: click Sit here in the room, or use the Jump to list.'} {game.order.length} {game.order.length === 1 ? 'artist' : 'artists'}{game.timing.laps > 1 ? `, ${game.timing.laps} times around` : ''}.</p>
-            {#if isHost}
-              <button type="button" onclick={() => { view = 'paint'; setupOpen = true; }}>Party setup</button>
-              <button type="button" class="primary" onclick={() => party.send({ type: 'start' })}>Start the game</button>
-            {/if}
-          {:else if game.phase === 'painting' || game.phase === 'passing'}
-            <p class="round">Round <strong>{game.round}</strong> of {game.totalRounds}</p>
-            <TimerDial secondsLeft={game.secondsLeft} totalSeconds={game.turnSeconds} label={timerLabel} />
-            {#if isHost && game.phase === 'painting' && !game.overtime}
-              <button type="button" class:primary={game.paused} onclick={toggleTimer}>{game.paused ? (timerNeverRan ? 'Start the timer' : 'Resume the timer') : 'Pause the timer'}</button>
-            {/if}
-            {#if holdsCanvas && party.myCanvasId}<button type="button" onclick={() => showScreen('canvas')}>Go to your canvas</button>{/if}
-          {/if}
-          {#if mySeat}
-            <div class="viewpoint" role="group" aria-label="Where you look from">
-              <button type="button" aria-pressed={fromSeat} onclick={() => (fromSeat = true)}>From your seat</button>
-              <button type="button" aria-pressed={!fromSeat} onclick={() => (fromSeat = false)}>From the middle of the room</button>
-            </div>
-          {/if}
+      {#if mySeat}
+        <!-- Where you look from: a quiet switch, not a main action. -->
+        <div class="viewpoint" role="group" aria-label="Look from">
+          <button type="button" aria-pressed={fromSeat} onclick={() => (fromSeat = true)}>Your seat</button>
+          <button type="button" aria-pressed={!fromSeat} onclick={() => (fromSeat = false)}>Middle of the room</button>
         </div>
       {/if}
       <!-- A new viewpoint is a new panorama: rebuild the viewer for it. -->
@@ -425,6 +643,7 @@
           videos={roomVideos}
           looks={party.looks}
           onTakeSpot={(spotId) => party.send({ type: 'takeSpot', spotId })}
+          focus={focusSpot}
         />
       {/key}
     {/await}
@@ -434,7 +653,9 @@
   <!-- The table stays mounted in the room and gallery too, so the canvas keeps
        its layers; it is just hidden. -->
   {#if game && party.youId}
-    <div class="table" hidden={view !== 'paint'}>
+    <!-- Not hidden in the room: the Menu and the panels (notes, radio, invite) work there too.
+         The table itself hides its own main area when you're in the room. -->
+    <div class="table" hidden={view === 'gallery'}>
       <PaintingTable
         bind:this={table}
         canDraw={party.isPainting && holdsCanvas}
@@ -446,75 +667,19 @@
         label={canvasLabel}
         {waitingNote}
         onstroke={(stroke) => party.send({ type: 'stroke', stroke })}
-      >
-        {#snippet partyBar()}
-          <div class="party-bar">
-            <p class="tape">{game.partyId}</p>
-            {#if game.phase === 'lobby'}
-              <label class="inline">Your canvas
-                <select value={me?.canvasShape ?? 'classic'} onchange={(event) => party.send({ type: 'setMyCanvas', shape: event.currentTarget.value as CanvasShape })}>
-                  {#each Object.entries(CANVAS_SHAPES) as [id, shape] (id)}<option value={id}>{shape.name}</option>{/each}
-                </select>
-              </label>
-              {#if isHost}
-                <button type="button" aria-pressed={setupOpen} onclick={() => (setupOpen = !setupOpen)}>Party setup</button>
-                <button type="button" class="primary" onclick={() => party.send({ type: 'start' })}>Start the game</button>
-              {:else}
-                <p class="note">Turns: {turnLengthText(game.turnSeconds)} · {roundsFor(game.order.length, game.timing.laps)} rounds{game.timing.mode === 'party' ? ` · a ${durationText(game.timing.partyMinutes * 60)} party` : ''} · waiting for the host</p>
-              {/if}
-            {/if}
-            {#if game.phase === 'painting' || game.phase === 'passing'}
-              <p class="round">Round <strong>{game.round}</strong> of {game.totalRounds}<span class="whose">{whose(viewPiece)}</span></p>
-              <TimerDial secondsLeft={game.secondsLeft} totalSeconds={game.turnSeconds} label={timerLabel} />
-              {#if game.plannedEndAt}<p class="note">Wraps up around {new Date(game.plannedEndAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</p>{/if}
-              {#if isHost && game.phase === 'painting' && !game.overtime}
-                <!-- The game starts paused: the host starts the clock when everyone's ready, and can pause it any time. -->
-                <button type="button" class:primary={game.paused} onclick={toggleTimer}>{game.paused ? (timerNeverRan ? 'Start the timer' : 'Resume the timer') : 'Pause the timer'}</button>
-              {:else if game.paused && game.phase === 'painting' && !game.overtime}
-                <p class="note">{timerNeverRan ? 'The host starts the timer when everyone is ready. You can paint now.' : 'The host paused the timer.'}</p>
-              {/if}
-              {#if isHost}<button type="button" aria-pressed={timingOpen} onclick={() => (timingOpen = !timingOpen)}>Timing</button>{/if}
-              {#if me?.watching && game.pieces.length}
-                <label class="inline">Watching
-                  <select value={viewId} onchange={(event) => (watchedId = event.currentTarget.value)}>
-                    {#each game.pieces as piece (piece.id)}<option value={piece.id}>{piece.ownerName}'s canvas</option>{/each}
-                  </select>
-                </label>
-              {/if}
-            {/if}
-            {#if game.phase === 'painting' && party.isPainting}
-              <button type="button" class="primary" class:nudge={game.overtime} onclick={pass}>Pass the canvas</button>
-            {:else if game.phase === 'painting' && party.myCanvasId}
-              <p class="note" role="status">Waiting for {waitingCount} {waitingCount === 1 ? 'artist' : 'artists'}</p>
-            {/if}
-            {#if game.phase === 'painting' && isHost && waitingCount > 0 && (game.overtime || !party.isPainting)}
-              <button type="button" onclick={() => party.send({ type: 'passEveryone' })}>Pass everyone on</button>
-            {/if}
-            {#if game.phase === 'reveal'}
-              <button type="button" class="primary" onclick={() => (revealOpen = true)}>See the finished pieces</button>
-            {/if}
-            <button type="button" onclick={swapPresence}>{me?.presence === 'camera' ? 'Switch to avatar' : 'Switch to camera'}</button>
-            <button type="button" aria-pressed={radioOpen} onclick={() => (radioOpen = !radioOpen)}>
-              Radio{#if game.radio?.playing}<span class="badge" aria-hidden="true">on</span><span class="sr-only">, playing</span>{/if}
-            </button>
-            <button type="button" aria-pressed={notesOpen} onclick={() => (notesOpen = !notesOpen)}>
-              Notes{#if party.unreadChat}<span class="badge">{party.unreadChat}<span class="sr-only"> new</span></span>{/if}
-            </button>
-          </div>
-        {/snippet}
-        {#snippet menu()}
-          <button type="button" aria-pressed={guestsOpen} onclick={() => { guestsOpen = !guestsOpen; closeMenu(); }}>{guestsOpen ? 'Hide guests' : 'Show guests'}</button>
-          <button type="button" aria-pressed={inviteOpen} onclick={() => { inviteOpen = !inviteOpen; closeMenu(); }}>Invite people</button>
-          <button type="button" aria-pressed={devicesOpen} onclick={() => { openDevices(!devicesOpen); closeMenu(); }}>Use another device</button>
-          <button type="button" onclick={() => { showScreen('room'); closeMenu(); }}>{game.phase === 'lobby' ? 'Pick a seat in the room' : 'Go to the room'}</button>
-          {#if artwork.length}<button type="button" onclick={() => { view = 'gallery'; closeMenu(); }}>Open the gallery</button>{/if}
-          <button type="button" onclick={leave}>Leave the party</button>
-        {/snippet}
-      </PaintingTable>
+        place={barPlace}
+        partyBar={barStatus}
+        action={barAction}
+        banner={guestsOpen && stripMode === 'top' ? topStrip : undefined}
+        menu={partyMenu}
+        viewMenu={partyViewMenu}
+        devicesMenu={partyDevicesMenu}
+        menuEnd={partyMenuEnd}
+      />
 
       {#if inviteOpen}
         <!-- Invite people, any time: the room link for anyone, and (for a signed-in host) friends' studios. -->
-        <StudioPanel title="Invite people" label="invite people" dock="palette" flow={innerWidth <= 1100} onclose={() => (inviteOpen = false)}>
+        <StudioPanel title="Invite people" label="invite people" dock="palette" tuckable onclose={() => (inviteOpen = false)}>
           <div class="setup">
             <label>Party link
               <input type="text" readonly value={inviteUrl} onfocus={(event) => event.currentTarget.select()} />
@@ -541,14 +706,14 @@
       {/if}
 
       {#if isHost && timingOpen && (game.phase === 'painting' || game.phase === 'passing')}
-        <StudioPanel title="Timing" label="party timing" dock="palette" flow={innerWidth <= 1100} onclose={() => (timingOpen = false)}>
+        <StudioPanel title="Timing" label="party timing" dock="palette" tuckable onclose={() => (timingOpen = false)}>
           <TimingControls {party} {game} />
         </StudioPanel>
       {/if}
 
       {#if game.phase === 'lobby' && isHost && setupOpen}
         <!-- Host tools: everything that has to be settled before the first round. -->
-        <StudioPanel title="Party setup" label="party setup" dock="palette" flow={innerWidth <= 1100} onclose={() => (setupOpen = false)}>
+        <StudioPanel title="Party setup" label="party setup" dock="palette" tuckable onclose={() => (setupOpen = false)}>
           <div class="setup">
             <TimingControls {party} {game} />
             <p class="hint">
@@ -576,50 +741,24 @@
                 </li>
               {/each}
             </ol>
-            <label>Invite link
-              <input type="text" readonly value={inviteUrl} onfocus={(event) => event.currentTarget.select()} />
-            </label>
-            <button type="button" onclick={copyInvite}>Copy invite link</button>
-            {#if inviteStatus}<p class="hint" role="status">{inviteStatus}</p>{/if}
+            <button type="button" onclick={() => (inviteOpen = true)}>Invite people…</button>
             <button type="button" class="primary" onclick={() => party.send({ type: 'start' })}>Start the game</button>
           </div>
         </StudioPanel>
       {/if}
 
       {#if notesOpen}
-        <StudioPanel title="Notepad" label="party notes" dock="notes" flow={innerWidth <= 1100} onclose={() => (notesOpen = false)}>
+        <StudioPanel title="Notepad" label="party notes" dock="notes" tuckable onclose={() => (notesOpen = false)}>
           <ChatNotepad {party} />
         </StudioPanel>
       {/if}
 
-      <PartyRadio {party} open={radioOpen} compact={innerWidth <= 1100} onclose={() => (radioOpen = false)} />
+      <PartyRadio {party} open={radioOpen} onclose={() => (radioOpen = false)} />
 
-      {#if guestsOpen}
-        <StudioPanel title="Around the table" label="guests" dock="guests" flow={innerWidth <= 1100} onclose={() => (guestsOpen = false)}>
-          <ul class="guests">
-            {#each [...game.order, ...game.members.filter((m) => !game.order.includes(m.id)).map((m) => m.id)] as id (id)}
-              {@const member = game.members.find((m) => m.id === id)}
-              {#if member}
-                <li>
-                  <VideoTile
-                    name={member.name}
-                    away={member.away}
-                    you={member.id === party.youId}
-                    host={member.isHost}
-                    painting={game.phase === 'painting' && !!game.assignments[member.id] && !game.passed.includes(member.id)}
-                    track={member.id === party.youId
-                      ? call.camOn && call.status === 'in-call'
-                        ? call.localVideo
-                        : null
-                      : call.videos.find((v) => v.identity === member.id)?.track ?? null}
-                    speaking={member.id !== party.youId && call.videos.find((v) => v.identity === member.id)?.speaking}
-                    look={member.presence === 'avatar' ? party.looks[member.id] ?? null : null}
-                    color={INITIALS_COLORS[member.initialsColor]?.fill}
-                  />
-                </li>
-              {/if}
-            {/each}
-          </ul>
+      {#if guestsOpen && stripMode === 'corner' && view === 'paint'}
+        <!-- The strip in a small window you can move anywhere (picture-in-picture style). -->
+        <StudioPanel title="Around the room" label="people around the room" dock="guests" tuckable onclose={() => (guestsOpen = false)}>
+          <div class="corner-strip">{@render roomStrip(64)}</div>
         </StudioPanel>
       {/if}
     </div>
@@ -628,11 +767,20 @@
   {/if}
 
   {#if devicesOpen && game}
-    <DevicesDialog {party} partyId={game.partyId} onclose={() => (devicesOpen = false)} />
+    <DevicesDialog {party} partyId={game.partyId} start={devicesStart} onclose={() => openDevices(false)} />
+  {/if}
+
+  {#if leaveMode && game}
+    <LeaveDialog mode={leaveMode} {isHost} {others} otherDevices={party.devices.length > 1}
+      onleave={() => { leaveMode = null; leave(); }} onend={endParty} onhandoff={handOff} onclose={() => (leaveMode = null)} />
   {/if}
 
   {#if view !== 'gallery'}
-    <CallDock {call} inRoom={view === 'room'} elsewhere={holdsCall ? null : callDevice} onToggleRoom={() => showScreen(view === 'paint' ? 'room' : 'canvas')} onDevices={() => openDevices(true)} onLeave={leave} />
+    <CallDock {call} {cameraOn} onCamera={toggleCamera}
+      peopleOn={guestsOpen} onPeople={() => setStrip(guestsOpen ? 'hidden' : stripMode === 'window' ? 'top' : stripMode)}
+      notesOn={notesOpen} unread={party.unreadChat} onNotes={() => (notesOpen = !notesOpen)}
+      radioOn={radioOpen} radioPlaying={!!game?.radio?.playing} onRadio={() => (radioOpen = !radioOpen)}
+      onLeave={() => (leaveMode = 'leave')} elsewhere={holdsCall ? null : callDevice} onDevices={() => openDevices(true)} />
   {/if}
 
   {#if game?.phase === 'passing'}
@@ -717,6 +865,10 @@
     </div>
   {/if}
 
+  {#if hostToast}
+    <p class="toast" aria-hidden="true">You're the host now. Party tools are in the Menu, under This party.</p>
+  {/if}
+
   {#if party.reconnecting}
     <p class="reconnecting" role="status">Connection lost. Reconnecting… your seat and canvas are saved.</p>
   {/if}
@@ -733,62 +885,147 @@
     min-height: 100dvh;
   }
 
-  .room-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 1rem;
-    padding: 0.75rem 1rem;
-    color: $cream;
-    background: rgb(24 16 11 / 0.92);
-    .tape {
-      @include tape-label;
-      margin: 0;
-      font-size: 1.125rem;
-    }
-    .note,
-    .round {
-      margin: 0;
-    }
-    .note {
-      flex: 1 1 16rem;
-      font-size: 0.9375rem;
-    }
-    > button:not(.primary) {
-      min-height: $tap-min;
-      padding: 0 0.875rem;
-      border: 1px solid #9d8c67;
-      border-radius: 4px;
-      background: #1c150fe8;
-      color: $cream;
-    }
+  .room-main { position: relative; }
+  @media (max-width: 700px) {
+    .room-bar { flex-wrap: wrap; gap: 6px 8px; padding: 6px 8px; }
+    .bar-status { order: 5; flex: 1 0 100%; justify-content: flex-start; flex-wrap: wrap; }
+    :global(.bar-place) .tape { display: none; }
+    .where button { padding: 0 0.625rem; }
+    .viewpoint { top: auto; bottom: 5.5rem; }
   }
-  .viewpoint {
-    margin-left: auto;
+  /* The room's top bar: the same three parts as the painting table's. */
+  .room-bar {
+    position: relative;
+    z-index: 20;
     display: flex;
-    gap: 0.25rem;
-    padding: 0.25rem;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+    min-height: 72px;
+    padding: 0.625rem 1.25rem;
+    color: $cream;
+    background: #0c0806ed;
+  }
+  .bar-place, .bar-action { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 0.625rem; }
+  .bar-status { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 0.75rem; }
+  .bar-action { margin-left: auto; justify-content: flex-end; }
+  .menu-button {
+    min-height: $tap-min;
+    padding: 0 1rem;
+    border: 1px solid #9d8c67;
+    border-radius: 4px;
+    background: #1c150fe8;
+    color: $cream;
+    font: inherit;
+    font-size: 0.875rem;
+  }
+
+  /* Room | Canvas: where you are, and the way to the other place. */
+  .where {
+    display: inline-flex;
+    padding: 3px;
     border-radius: $radius-pill;
-    background: rgb(24 16 11 / 0.85);
+    background: #1c150f;
+    border: 1px solid #9d8c67;
 
     button {
       min-height: $tap-min;
-      padding: 0 1rem;
+      padding: 0 0.875rem;
       border: 0;
       border-radius: $radius-pill;
       background: transparent;
       color: $cream;
+      font: inherit;
+      font-size: 0.875rem;
+      cursor: pointer;
 
       &[aria-pressed='true'] {
-        background: $cream;
+        background: $tape;
         color: $walnut-900;
         font-weight: 700;
       }
     }
   }
 
+  /* A secondary step beside the main one (Pass everyone on, Pass while the clock waits). */
+  .secondary {
+    min-height: $tap-min;
+    padding: 0 0.875rem;
+    border: 1px solid #9d8c67;
+    border-radius: $radius-pill;
+    background: transparent;
+    color: $cream;
+    font: inherit;
+    font-size: 0.875rem;
+  }
+  /* Small and quiet, next to what it changes (Pause beside the timer). */
+  .quiet {
+    min-height: $tap-min;
+    padding: 0 0.75rem;
+    border: 1px solid #5d4d35;
+    border-radius: 4px;
+    background: transparent;
+    color: $cream;
+    font: inherit;
+    font-size: 0.8125rem;
+  }
+  .where button:focus-visible, .secondary:focus-visible, .quiet:focus-visible, .menu-button:focus-visible, .primary:focus-visible {
+    outline: 3px solid $focus;
+    outline-offset: 2px;
+  }
+  .corner-strip { width: min(29rem, calc(100vw - 48px)); }
+  .menu-choice { margin: 4px 0 6px; padding: 0; border: 0; font-size: 13px; }
+  .menu-choice legend { margin-bottom: 4px; color: #e8ddcc; }
+  .menu-choice label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+  .menu-choice input { width: 18px; height: 18px; accent-color: #eee935; }
+  .menu-check { display: flex; align-items: flex-start; gap: 8px; min-height: 44px; padding-top: 10px; font-size: 13px; line-height: 1.4; }
+  .menu-check input { width: 18px; height: 18px; flex: none; accent-color: #eee935; }
+
+  /* Look from your seat or the middle: floats over the room, quieter than any action. */
+  .viewpoint {
+    position: absolute;
+    z-index: 5;
+    top: calc(72px + 0.75rem);
+    left: 0.75rem;
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 6px;
+    background: rgb(24 16 11 / 0.82);
+
+    button {
+      min-height: $tap-min;
+      padding: 0 0.75rem;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background: transparent;
+      color: $cream;
+      font: inherit;
+      font-size: 0.8125rem;
+
+      &[aria-pressed='true'] {
+        border-color: $tape;
+        font-weight: 700;
+      }
+      &:focus-visible { outline: 3px solid $focus; outline-offset: 2px; }
+    }
+  }
+
   .table[hidden] {
     display: none;
+  }
+  .toast {
+    position: fixed;
+    top: 5.5rem;
+    left: 50%;
+    translate: -50% 0;
+    z-index: 45;
+    margin: 0;
+    padding: 0.75rem 1.25rem;
+    border-radius: 6px;
+    background: $tape;
+    color: $walnut-900;
+    font-weight: 700;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
   }
   .reconnecting {
     position: fixed;
@@ -810,41 +1047,6 @@
     padding: 2rem;
   }
 
-  .party-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.75rem 1rem;
-
-    > button:not(.primary) {
-      min-height: $tap-min;
-      padding: 0 0.875rem;
-      border: 1px solid #9d8c67;
-      border-radius: 4px;
-      background: #1c150fe8;
-      color: $cream;
-
-      &[aria-pressed='true'] {
-        background: #e8ddbc;
-        color: #21160d;
-      }
-    }
-
-    .badge {
-      display: inline-grid;
-      place-items: center;
-      min-width: 1.375rem;
-      height: 1.375rem;
-      margin-left: 0.375rem;
-      padding: 0 0.25rem;
-      border-radius: 999px;
-      background: $cadmium-orange;
-      color: #21160d;
-      font-size: 0.75rem;
-      font-weight: 700;
-    }
-  }
-
   .tape {
     @include tape-label;
     margin: 0;
@@ -854,6 +1056,11 @@
   .round,
   .note {
     margin: 0;
+  }
+  .round { white-space: nowrap; }
+  /* Extra context that drops away first when the bar gets tight. */
+  @media (max-width: 1200px) {
+    .wide-only { display: none; }
   }
 
   .note {
@@ -976,22 +1183,6 @@
   @keyframes nudge {
     50% {
       box-shadow: 0 0 0 6px rgb(232 116 42 / 0.45);
-    }
-  }
-
-  .guests {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 6.5rem;
-    gap: 0.5rem;
-    overflow-x: auto;
-    padding-bottom: 0.25rem;
-
-    li {
-      font-size: 0.8125rem;
     }
   }
 
@@ -1125,6 +1316,7 @@
 
   .whose {
     display: block;
+    white-space: nowrap;
     font-size: 0.8125rem;
     color: $cream-muted;
   }

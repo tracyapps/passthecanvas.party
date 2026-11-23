@@ -86,7 +86,7 @@
 <audio bind:this={audio} preload="none" onerror={() => { if (listening && onAir) playError = 'This station stopped streaming.'; }}></audio>
 
 {#if open}
-  <StudioPanel title="Party radio" label="party radio" dock="radio" flow={compact} {onclose}>
+  <StudioPanel title="Party radio" label="party radio" dock="radio" flow={compact} tuckable={!compact} {onclose}>
     <div class="radio">
       <!-- The tube radio: a walnut cabinet drawn in CSS. The real controls are
            the button and the range input; the knob just turns to match. -->

@@ -38,9 +38,11 @@
     rotation?: number;
     fitVersion?: number;
     ontoolbarheight?: (height: number) => void;
+    /** What's in your hand and any message, shown in the canvas toolbar (where your eyes are while painting). */
+    readout?: import('svelte').Snippet;
     onstroke?: (stroke: Stroke) => void;
   }
-  let { selection, size, intensity = 0.5, canDraw, painterId, round, label, wheelZoom = false, canvasKey, documentWidth, documentHeight, baseWidth = 800, rotation = $bindable(0), fitVersion = 0, ontoolbarheight, onstroke }: Props = $props();
+  let { selection, size, intensity = 0.5, canDraw, painterId, round, label, wheelZoom = false, canvasKey, documentWidth, documentHeight, baseWidth = 800, rotation = $bindable(0), fitVersion = 0, ontoolbarheight, onstroke, readout }: Props = $props();
 
   let element: HTMLCanvasElement;
   let viewport: HTMLDivElement;
@@ -562,6 +564,7 @@
         </button>
       </aside>
     </div>
+    {#if readout}<div class="view-middle">{@render readout()}</div>{/if}
     <div class="view-right">
       <input class="zoom-range" type="range" aria-label="Canvas zoom" min="10" max="600" step="1" value={Math.round(view.zoom * 100)} oninput={(event) => view = zoomView(view, event.currentTarget.valueAsNumber / 100)} />
       <!-- The number is also the menu: pick a preset or Fit. -->
@@ -594,6 +597,7 @@
   .navigator.inactive { visibility: hidden; pointer-events: none; }
   .view-controls { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 8px; color: #fff5e4; font-size: 12px; }
   .view-left, .view-right { display: flex; max-width: 100%; align-items: center; gap: 6px; zoom: var(--ui-scale, 1); }
+  .view-middle { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 8px; zoom: var(--ui-scale, 1); }
   button, select { min-height: 32px; border: 1px solid #ad9b73; border-radius: 3px; background: #241a11e8; color: #fff5e4; font: inherit; font-size: 12px; padding: 4px 8px; }
   button:disabled { opacity: .45; }
   .rotate { display: inline-flex; align-items: center; gap: 4px; }

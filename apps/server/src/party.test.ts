@@ -333,3 +333,36 @@ describe('host timer and laps', () => {
     expect(ann.last('state')!.state.totalRounds).toBe(3);
   });
 });
+
+describe('host handoff and ending the party', () => {
+  it('the host can hand the role to someone here', () => {
+    const party = newParty();
+    const ann = joinAs(party, 'Ann');
+    const bob = joinAs(party, 'Bob');
+    const bobId = bob.last('welcome')!.youId;
+    ann.say({ type: 'makeHost', memberId: bobId });
+    const members = ann.last('state')!.state.members;
+    expect(members.find((m) => m.id === bobId)?.isHost).toBe(true);
+    expect(members.find((m) => m.name === 'Ann')?.isHost).toBe(false);
+  });
+
+  it('only the host can hand it on', () => {
+    const party = newParty();
+    const ann = joinAs(party, 'Ann');
+    const bob = joinAs(party, 'Bob');
+    bob.say({ type: 'makeHost', memberId: bob.last('welcome')!.youId });
+    expect(ann.last('state')!.state.members.find((m) => m.name === 'Ann')?.isHost).toBe(true);
+  });
+
+  it('the host ends the party for everyone', () => {
+    const party = newParty();
+    const ann = joinAs(party, 'Ann');
+    const bob = joinAs(party, 'Bob');
+    bob.say({ type: 'endParty' }); // not the host: ignored
+    expect(bob.last('ended')).toBeUndefined();
+    ann.say({ type: 'endParty' });
+    expect(bob.last('ended')?.by).toBe('Ann');
+    expect(bob.readyState).toBe(3);
+    expect(ann.readyState).toBe(3);
+  });
+});

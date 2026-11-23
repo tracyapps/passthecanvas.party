@@ -34,6 +34,8 @@
 
   const party = new PartyConnection();
   let joined = $state(false);
+  /** You left on purpose: show the goodbye screen (with a way back in), not the join form. */
+  let left = $state(false);
 
   // Arriving with a link code (#link=K7P3QM, from the QR code or "Open in its
   // own window"): join as one of your own devices. Arriving with a saved seat
@@ -53,6 +55,11 @@
   // Refused (a closed seat, a used code, unlinked): back to the join form, saying why.
   $effect(() => {
     if (party.refused) joined = false;
+  });
+
+  // The host ended the party: everyone goes to the goodbye screen.
+  $effect(() => {
+    if (party.ended) joined = false;
   });
 
   function join(name: string, presence: Presence, look: Look) {
@@ -117,6 +124,14 @@
       <LinkEntry />
     {/await}
   </main>
+{:else if !joined && (left || party.ended)}
+  <main class="join">
+    {#await import('./lib/party/PartyExit.svelte')}
+      <p class="loading">One moment…</p>
+    {:then { default: PartyExit }}
+      <PartyExit {partyId} endedBy={party.ended} onrejoin={() => { left = false; party.ended = null; }} />
+    {/await}
+  </main>
 {:else if !joined}
   <main class="join">
     {#await import('./lib/party/JoinForm.svelte')}
@@ -129,7 +144,7 @@
   {#await import('./lib/Studio.svelte')}
     <main class="loading">Opening your party…</main>
   {:then { default: Studio }}
-    <Studio {party} onleave={() => (joined = false)} />
+    <Studio {party} onleave={() => { left = true; joined = false; }} />
   {/await}
 {/if}
 

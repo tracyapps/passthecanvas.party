@@ -32,10 +32,12 @@
     overlay?: Snippet<[Viewer]>;
     /** Avatar pictures by member id (cutouts or photos), shown when someone is in avatar mode. */
     looks?: Record<string, string>;
+    /** Turn to face this seat once the room is ready (from a tap on someone in the room strip). */
+    focus?: string | null;
     /** Room tool: hide the jump list (the tool has its own seat list). */
     showJump?: boolean;
   }
-  let { panorama, spotsUrl, members = [], youId = null, videos = [], onTakeSpot, spots: givenSpots, onPanoramaClick, selectedId = null, overlay, showJump = true, looks = {} }: Props = $props();
+  let { panorama, spotsUrl, members = [], youId = null, videos = [], onTakeSpot, spots: givenSpots, onPanoramaClick, selectedId = null, overlay, showJump = true, looks = {}, focus = null }: Props = $props();
 
   let container: HTMLDivElement;
   // $state.raw: the overlay snippet needs the viewer reactively, but PSV breaks behind a deep proxy.
@@ -73,7 +75,11 @@
       container,
       panorama,
       defaultYaw: 0,
-      defaultPitch: '-5deg',
+      defaultPitch: '0deg',
+      // Wide angle by default, so you see the room (and who's in it), not two chairs.
+      // Big screens can go wider than phones, where wide angle stretches the edges too much.
+      maxFov: innerWidth >= 900 ? 100 : 90,
+      defaultZoomLvl: 0,
       navbar: false, // our own controls live in the dock
       // PSV listens for arrow keys on the window, but only acts while keyboard
       // control is enabled. We enable it while the room is focused (see the
@@ -108,6 +114,15 @@
   });
 
   onDestroy(() => viewer?.destroy());
+
+  let focused: string | null = null;
+  $effect(() => {
+    if (!viewerReady || !focus || focus === focused) return;
+    const spot = spots.find((s) => s.id === focus);
+    if (!spot) return;
+    focused = focus;
+    lookAt(spot);
+  });
 
   // Rebuild markers when seats change (who sits where, cameras on/off).
   // The key string skips rebuilds for unrelated state changes (timer ticks).
@@ -197,16 +212,18 @@
 
   {#if showJump}
   <nav class="jump" aria-label="Places in the room">
-    <h2>Jump to</h2>
+    <h2>Places</h2>
+    <!-- One row per place: the name turns the room to face it; Sit (or Move) takes the seat. -->
     <ul>
       {#each seats as seat (seat.spot.id)}
-        <li>
-          <button type="button" onclick={() => lookAt(seat.spot)}>{seat.spot.label}</button>
-          {#if seat.member}
-            <span class="who">{seat.member.name}{seat.member.id === youId ? ' (you)' : ''}</span>
-          {:else if onTakeSpot}
-            <button type="button" class="sit" onclick={() => onTakeSpot?.(seat.spot.id)}>
-              {members.find((m) => m.id === youId)?.spotId ? 'Move here' : 'Sit here'}
+        <li class:taken={!!seat.member}>
+          <button type="button" class="look" onclick={() => lookAt(seat.spot)}>
+            <span class="label">{seat.spot.label}</span>
+            {#if seat.member}<span class="who">{seat.member.name}{seat.member.id === youId ? ' (you)' : ''}</span>{/if}
+          </button>
+          {#if !seat.member && onTakeSpot}
+            <button type="button" class="sit" onclick={() => onTakeSpot?.(seat.spot.id)} aria-label={`${members.find((m) => m.id === youId)?.spotId ? 'Move to' : 'Sit at'} ${seat.spot.label}`}>
+              {members.find((m) => m.id === youId)?.spotId ? 'Move' : 'Sit'}
             </button>
           {/if}
         </li>
@@ -255,6 +272,9 @@
   }
 
   .jump {
+    max-height: calc(100dvh - 96px);
+    overflow: auto;
+    padding-right: 0.25rem;
     h2 {
       margin: 0 0 0.5rem;
       font-size: 1rem;
@@ -265,15 +285,14 @@
       padding: 0;
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
+      gap: 0.25rem;
     }
     li {
       display: flex;
-      flex-direction: column;
+      align-items: stretch;
       gap: 0.25rem;
     }
     button {
-      width: 100%;
       min-height: $tap-min;
       text-align: left;
       padding: 0 0.75rem;
@@ -281,23 +300,36 @@
       border: 1px solid rgb(255 230 200 / 0.2);
       background: rgb(243 234 217 / 0.06);
       color: $cream;
+      font: inherit;
+      cursor: pointer;
 
       &:focus-visible {
         outline: 3px solid $focus;
         outline-offset: 2px;
       }
     }
-    .sit {
-      min-height: 2.5rem;
+    .look {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding-block: 0.25rem;
       font-size: 0.875rem;
+    }
+    .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sit {
+      flex: none;
+      font-size: 0.875rem;
+      font-weight: 700;
       color: $cadmium-orange;
       border-color: rgb(232 116 42 / 0.5);
     }
     .who {
-      padding-left: 0.5rem;
-      font-size: 0.875rem;
+      font-size: 0.8125rem;
       color: $cream-muted;
     }
+    .taken .look { border-style: dashed; }
   }
 
   // Seat look (rendered by the viewer, so it needs :global)

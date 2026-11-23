@@ -3,7 +3,9 @@
   import type { PartyConnection } from './connection.svelte';
   import DevicesPanel from './DevicesPanel.svelte';
 
-  let { party, partyId, onclose }: { party: PartyConnection; partyId: string; onclose: () => void } = $props();
+  import type { LinkRole } from '@ptc/shared';
+  let { party, partyId, start = null, onclose }: { party: PartyConnection; partyId: string; start?: LinkRole | null; onclose: () => void } = $props();
+  const TITLES: Record<string, string> = { room: 'Video and room on another device', canvas: 'Paint on another device' };
   let dialog: HTMLDialogElement;
   onMount(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -16,8 +18,8 @@
 </script>
 
 <dialog bind:this={dialog} aria-labelledby="devices-title" oncancel={(event) => { event.preventDefault(); onclose(); }}>
-  <header><h2 id="devices-title">Your devices</h2><button type="button" onclick={onclose}>Close devices</button></header>
-  <DevicesPanel {party} {partyId} />
+  <header><h2 id="devices-title">{(start && TITLES[start]) || 'Your devices'}</h2><button type="button" onclick={onclose}>Done</button></header>
+  <DevicesPanel {party} {partyId} {start} />
 </dialog>
 
 <style lang="scss">

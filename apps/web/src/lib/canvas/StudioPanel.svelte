@@ -1,13 +1,38 @@
 <script lang="ts" module>
   /** Where you last moved each panel (this visit), so it reopens in the same spot. */
   const placed = new Map<string, { x: number; y: number }>();
+  /** Panels tucked away right now, so their edge tabs stack instead of overlapping. */
+  const tuckedOrder: string[] = [];
 </script>
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon from '../ui/Icon.svelte';
   import { grabBarBgIcon } from '../ui/icons';
   import type { Snippet } from 'svelte';
-  let { title, label, dock = 'bottom', flow = false, onclose, children }: { title: string; label: string; dock?: 'bottom' | 'palette' | 'toolbox' | 'guests' | 'notes' | 'radio' | 'arrange'; flow?: boolean; onclose: () => void; children: Snippet } = $props();
+  /**
+   * tuckable: the panel can be tucked away to a small tab on the right edge
+   * (and back), so it stays open without covering the canvas. On small screens
+   * tuckable panels are bottom sheets.
+   */
+  let { title, label, dock = 'bottom', flow = false, tuckable = false, onclose, children }: { title: string; label: string; dock?: 'bottom' | 'palette' | 'toolbox' | 'guests' | 'notes' | 'radio' | 'arrange'; flow?: boolean; tuckable?: boolean; onclose: () => void; children: Snippet } = $props();
+  let tucked = $state(false);
+  let tabIndex = $state(0);
+  let tabButton = $state<HTMLButtonElement>();
+  let tuckButton = $state<HTMLButtonElement>();
+  async function tuck(on: boolean) {
+    tucked = on;
+    const at = tuckedOrder.indexOf(label);
+    if (on && at < 0) tuckedOrder.push(label);
+    if (!on && at >= 0) tuckedOrder.splice(at, 1);
+    tabIndex = Math.max(0, tuckedOrder.indexOf(label));
+    // Keep keyboard focus with the panel: on its tab when tucked, back in the panel when not.
+    await Promise.resolve();
+    requestAnimationFrame(() => (on ? tabButton : tuckButton)?.focus());
+  }
+  onMount(() => () => {
+    const at = tuckedOrder.indexOf(label);
+    if (at >= 0) tuckedOrder.splice(at, 1);
+  });
   let panel: HTMLElement;
   // svelte-ignore state_referenced_locally — a panel keeps its label for life
   let position = $state<{ x: number; y: number } | null>(placed.get(label) ?? null);
@@ -43,11 +68,16 @@
     if (step) { event.preventDefault(); nudge(...step); }
   }
 </script>
-<section bind:this={panel} class="studio-panel" class:palette={dock === 'palette'} class:toolbox={dock === 'toolbox'} class:guests={dock === 'guests'} class:notes={dock === 'notes' || dock === 'radio'} class:radio={dock === 'radio'} class:arrange={dock === 'arrange'} class:flow aria-label={label}
+{#if tucked}
+  <!-- Tucked away: a tab on the right edge brings the panel back. -->
+  <button type="button" class="edge-tab" bind:this={tabButton} style:--tab={tabIndex} onclick={() => tuck(false)} aria-label={`Show ${label}`}>{title}</button>
+{/if}
+<section bind:this={panel} hidden={tucked} class="studio-panel" class:tuckable class:palette={dock === 'palette'} class:toolbox={dock === 'toolbox'} class:guests={dock === 'guests'} class:notes={dock === 'notes' || dock === 'radio'} class:radio={dock === 'radio'} class:arrange={dock === 'arrange'} class:flow aria-label={label}
   style={position ? `position:fixed;left:${position.x}px;top:${position.y}px;right:auto;bottom:auto;z-index:30;width:min(calc(400px * var(--ui-scale, 1)), calc(100vw - 16px));max-height:calc(100svh - 16px);` : ''}>
   <header>
     <button type="button" class="handle" aria-label={`Move ${label}. Drag or use arrow keys.`}
       onpointerdown={down} onpointermove={move} onpointerup={() => start = null} onpointercancel={() => start = null} onkeydown={keyboard}><Icon src={grabBarBgIcon} pattern />{title}</button>
+    {#if tuckable}<button type="button" class="close" bind:this={tuckButton} aria-label={`Tuck ${label} away to the edge`} title="Tuck away (stays open)" onclick={() => tuck(true)}>Tuck away</button>{/if}
     <button type="button" class="close" aria-label={`Close ${label}`} onclick={onclose}>Close</button>
   </header>
   <div class="panel-content">{@render children()}</div>
@@ -68,8 +98,34 @@
   .handle:active { cursor: grabbing; }
   .handle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .close { font-size: 12px; }
-  .panel-content { container-type: inline-size; }
+  .panel-content { container-type: inline-size; min-width: 0; }
+  .panel-content :global(select), .panel-content :global(input:not([type='radio']):not([type='checkbox'])) { max-width: 100%; }
   /* Interface size (Settings): the panel's insides scale; its spot on screen doesn't. */
   .studio-panel > * { zoom: var(--ui-scale, 1); }
+  .studio-panel[hidden] { display: none; }
+  .edge-tab {
+    position: fixed;
+    right: 0;
+    top: calc(var(--header-height, 88px) + 24px + var(--tab) * 56px);
+    z-index: 31;
+    min-height: 44px;
+    max-width: 9rem;
+    padding: 8px 12px;
+    border: 1px solid #e6df54;
+    border-right: 0;
+    border-radius: 8px 0 0 8px;
+    background: #17130fef;
+    color: #fff5e6;
+    font-weight: 700;
+    font-size: 14px;
+    text-align: left;
+    box-shadow: 0 6px 18px #0008;
+    cursor: pointer;
+  }
+  .edge-tab:focus-visible, .close:focus-visible { outline: 3px solid #f5ed37; outline-offset: 2px; }
+  /* Small screens: tuckable panels become bottom sheets above the dock (wherever they were dragged). */
+  @media (max-width: 700px) {
+    .tuckable { left: 8px !important; right: 8px !important; top: auto !important; bottom: 84px !important; width: auto !important; max-height: 52svh !important; }
+  }
   .flow { position: relative; inset: auto; width: 100%; max-width: 100%; max-height: none; margin: 0; z-index: 12; }
 </style>

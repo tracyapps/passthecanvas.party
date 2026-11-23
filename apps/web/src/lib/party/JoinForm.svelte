@@ -69,6 +69,8 @@
   }
 </script>
 
+<svelte:head><title>Join the party — Pass the Canvas</title></svelte:head>
+
 <form onsubmit={submit}>
   <p class="tape">Pass the Canvas</p>
   <h1>Pull up a chair</h1>
@@ -112,6 +114,7 @@
   <button type="submit" disabled={busy}>{busy ? 'Getting your seat ready…' : 'Join the party'}</button>
   <p class="hint">Party: <code>{partyId}</code>. Share this page's link to invite friends. You can switch camera and avatar any time.</p>
   <p class="hint">Already at the party on another device? Don't join twice: <a href="/?link">use a link code</a> to add this one to your seat.</p>
+  <p class="hint"><a href={accountState.userId ? '/account' : '/'}>Not now, {accountState.userId ? 'back to your studio' : 'take me home'}</a></p>
 </form>
 
 <style lang="scss">

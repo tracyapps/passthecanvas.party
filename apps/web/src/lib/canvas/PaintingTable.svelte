@@ -10,6 +10,7 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import type { PaintedStroke, Stroke } from '@ptc/shared';
   import AccountControls from '../account/AccountControls.svelte';
+  import { site } from '../ui/public-site-content';
   import { accountState, loadAccountWorkspaces, openAccountSignIn, saveAccountWorkspaces } from '../account/account.svelte';
   import { SUPPLIES as supplies, supplyAsset as asset, supplyImage as imageForSupply } from './supplies';
   import PhotoSupply from './PhotoSupply.svelte';
@@ -43,10 +44,22 @@
     /** Shown while it isn't your turn, e.g. "Watching Jordan paint." */
     waitingNote: string;
     onstroke: (stroke: Stroke) => void;
-    /** Party controls for the top bar: round, timer, start, pass. */
+    /** Top bar, left: where you are (party name + Room | Canvas, or the practice title). */
+    place?: Snippet;
+    /** Top bar, middle: what's happening (round, timer, whose canvas). */
     partyBar?: Snippet;
-    /** Extra items for the table menu (host tools, guests, room). */
+    /** A full-width row under the top bar (the room strip). The table makes room for it. */
+    banner?: Snippet;
+    /** Top bar, right: the one next step (Start the game, Pass the canvas…). */
+    action?: Snippet;
+    /** First Menu group(s): "This party" or "This piece". Each brings its own .menu-group and heading. */
     menu?: Snippet;
+    /** Extra items at the top of the Menu's View group (room strip…). */
+    viewMenu?: Snippet;
+    /** A Menu group between View and Help (Devices). */
+    devicesMenu?: Snippet;
+    /** The Menu's last item, alone (Leave the party). */
+    menuEnd?: Snippet;
     /** Account and site links (my studio, practice pieces), kept apart from the tools. */
     utility?: Snippet;
     /** A short message from the page (saved, downloaded…), shown in the header for a few seconds. */
@@ -58,7 +71,7 @@
     /** Cmd/Ctrl+S. */
     onsave?: () => void;
   }
-  let { canDraw, active: onScreen = true, painterId, round, canvasKey, canvasSize, label, waitingNote, onstroke, partyBar, menu, utility, notice = '', saveStatus = '', saveState = 'clean', onsave }: Props = $props();
+  let { canDraw, active: onScreen = true, painterId, round, canvasKey, canvasSize, label, waitingNote, onstroke, place, partyBar, action, banner, menu, viewMenu, devicesMenu, menuEnd, utility, notice = '', saveStatus = '', saveState = 'clean', onsave }: Props = $props();
   let canvas = $state<PartyCanvas>();
   export function applyRemote(stroke: PaintedStroke) { canvas?.applyRemote(stroke); }
   export async function loadHistory(key: string, width: number, height: number, strokes: PaintedStroke[], complete: boolean, baseUrl: string | null, ownBase = false) { await canvas?.loadHistory(key, width, height, strokes, complete, baseUrl, ownBase); }
@@ -71,6 +84,8 @@
 
   let bench: HTMLElement;
   let statusStrip: HTMLElement;
+  let shortcuts: HTMLDialogElement | undefined = $state();
+  const closeMenu = () => document.getElementById('table-actions')?.hidePopover();
   let headerHeight = $state(88);
   let dock = $state<ToolDock>('surround');
   let gridView = $derived(prefs.toolView === 'grid');
@@ -594,6 +609,21 @@
   </filter>
 </defs></svg>
 
+{#snippet readout()}
+  <!-- What's in your hand, right above the canvas: tap the tool for its settings, × to put it down. -->
+  <div class="in-hand" role="group" aria-label="In your hand">
+    {#if selection.tool}
+      <button type="button" class="tool-name" onclick={() => void showSettings()} aria-label={`${toolName}: tool settings`}>{toolName}</button>
+      <span class="load-swatch" class:empty={!selection.load} aria-hidden="true">{#each selection.load?.colors ?? [] as color}<i style:background={color}></i>{/each}</span>
+      <span class="load-name">{selection.load ? MEDIUM_NAMES[selection.load.medium] : selection.wet ? 'Water only' : selection.tool === 'eraser' || selection.tool === 'sponge' || selection.tool === 'burnisher' ? 'No paint needed' : 'Unloaded'}</span>
+      <button type="button" class="put-down" onclick={putDown} aria-label="Put the tool down (Escape)" title="Put down (Esc)">×</button>
+    {:else}
+      <span class="load-name">Nothing in hand</span>
+    {/if}
+  </div>
+  <p class="header-note" class:fresh={!!notice} title={notice || status}>{notice || status}</p>
+{/snippet}
+
 {#snippet tableSave()}
   <!-- The table's own save state (toolbox, positions, views), with a manual save. -->
   <div class={`layout-save ${layoutState}`}>
@@ -603,39 +633,27 @@
 {/snippet}
 
 <!-- The main element only deselects on its own empty tabletop, never a child's click. -->
-<main bind:this={bench} onpointermove={tablePointerMove} onpointerleave={() => (hoverId = null)} class:pointing={!!hoverId} class="workbench" class:compact class:grid-view={gridView} class:docked={toolDock !== 'surround'} class:dock-left={toolDock === 'left'} class:dock-right={toolDock === 'right'} class:dock-both={toolDock === 'both'} style:--wood={`url('${asset('wood', 'webp')}')`} style:--header-height={`${headerHeight}px`}>
+<main bind:this={bench} hidden={!onScreen} onpointermove={tablePointerMove} onpointerleave={() => (hoverId = null)} class:pointing={!!hoverId} class="workbench" class:compact class:grid-view={gridView} class:docked={toolDock !== 'surround'} class:dock-left={toolDock === 'left'} class:dock-right={toolDock === 'right'} class:dock-both={toolDock === 'both'} style:--wood={`url('${asset('wood', 'webp')}')`} style:--header-height={`${headerHeight}px`}>
   <a class="skip" href="#shared-canvas">Skip to canvas</a>
   <header bind:this={statusStrip} class="status-strip">
-    <div class="view-control">
-      <button type="button" popovertarget="view-options">View · {savedViews.find(view => view.id === selectedView)?.name ?? 'Current arrangement'}{selectedView && !activeViewValue ? ' · modified' : ''}</button>
-      <div id="view-options" popover aria-label="Saved views">
-        {#each savedViews as view (view.id)}<button type="button" aria-current={activeViewValue === view.id ? 'true' : undefined} onclick={() => { loadView(view.id); document.getElementById('view-options')?.hidePopover(); }}>{view.name}</button>{/each}
-        {#if !accountState.userId}
-          <!-- A linked device (an iPad holding your canvas) isn't signed in: linking never shares your account. -->
-          <p class="views-note">Views here are on this device only. Sign in on this device to use the views saved to your account.</p>
-          {#if accountState.configured}<button type="button" disabled={!accountState.ready} onclick={() => { document.getElementById('view-options')?.hidePopover(); void openAccountSignIn(); }}>Sign in for your saved views</button>{/if}
-        {/if}
-        <button type="button" onclick={openViews}>Manage saved views…</button>
-        <button type="button" onclick={() => { resetView(); document.getElementById('view-options')?.hidePopover(); }}>Reset studio layout</button>
-      </div>
-    </div>
-    {#if selectedView && !activeViewValue}<button type="button" disabled={layoutSaving || accountSyncing} onclick={() => void saveSelectedView()}>Save view changes</button>{/if}
-    <div class="selected-tool"><span>Tool selected</span><strong>{toolName}</strong></div>
-    <div class="selected-color"><span>Current color</span><div class="load-line"><span class="load-swatch" class:empty={!selection.load} aria-hidden="true">{#each selection.load?.colors ?? [] as color}<i style:background={color}></i>{/each}</span><strong>{selection.load ? MEDIUM_NAMES[selection.load.medium] : selection.wet ? 'Water only' : selection.tool === 'eraser' || selection.tool === 'sponge' || selection.tool === 'burnisher' ? 'Not needed' : 'Unloaded'}</strong></div></div>
-    <!-- Messages live up here, never on the table where you paint. -->
-    <p class="header-note" class:fresh={!!notice}>{notice || status}</p>
+    <!-- Three parts, one job each: where you are · what's happening · your next step. -->
+    <div class="bar-place">{@render place?.()}</div>
     <div class="party-bar">{@render partyBar?.()}</div>
-    {#if saveStatus}
-      <!-- Tap to save now. The dot: amber = unsaved, pulsing = saving, green = saved, red = not saved. -->
-      <span class={`save-status ${saveState}`}><span class="dot" aria-hidden="true"></span><span role="status">{saveStatus}</span></span>
-    {/if}
-    {#if onsave}<button type="button" class="save-now" class:alone={!saveStatus} disabled={saveState === 'saving' || saveState === 'autosaving'} onclick={() => onsave?.()} title="Save (Cmd/Ctrl+S)">Save</button>{/if}
-    <button type="button" class="menu-button" popovertarget="table-actions" aria-label="Painting table menu">Menu</button>
+    <div class="bar-action">
+      {@render action?.()}
+      {#if saveStatus}
+        <!-- The dot: amber = unsaved, pulsing = saving, green = saved, red = not saved. -->
+        <span class={`save-status ${saveState}`}><span class="dot" aria-hidden="true"></span><span role="status">{saveStatus}</span></span>
+      {/if}
+      {#if onsave}<button type="button" class="save-now" disabled={saveState === 'saving' || saveState === 'autosaving'} onclick={() => onsave?.()} title="Save (Cmd/Ctrl+S)">Save</button>{/if}
+      <button type="button" class="menu-button" popovertarget="table-actions" aria-label="Menu">Menu</button>
+    </div>
+    {#if banner}<div class="bar-banner">{@render banner()}</div>{/if}
   </header>
 
   <section class="canvas-frame" id="shared-canvas" aria-label="Shared canvas"
     style:--toolbar-space={`${toolbarHeight + 28}px`} style:--surface={`url('${asset('surface', 'webp')}')`} style:--frame-x={`${frameRect.x}px`} style:--frame-y={`${frameRect.y}px`} style:--frame-width={`${frameRect.width}px`} style:--frame-height={`${frameRect.height}px`} style:--canvas-ratio={`${documentSize.width} / ${documentSize.height}`} style:--canvas-aspect={documentSize.width / documentSize.height}>
-    <PartyCanvas bind:this={canvas} {selection} {size} intensity={intensity / 100} {canDraw} {painterId} {round} {canvasKey} {label} {wheelZoom} documentWidth={documentSize.width} documentHeight={documentSize.height} baseWidth={canvasBox.width} bind:rotation fitVersion={viewReset} ontoolbarheight={(height) => { if (height > 0) toolbarHeight = height; }} {onstroke} />
+    <PartyCanvas bind:this={canvas} {selection} {size} intensity={intensity / 100} {canDraw} {painterId} {round} {canvasKey} {label} {wheelZoom} documentWidth={documentSize.width} documentHeight={documentSize.height} baseWidth={canvasBox.width} bind:rotation fitVersion={viewReset} ontoolbarheight={(height) => { if (height > 0) toolbarHeight = height; }} {onstroke} {readout} />
       <!-- Resize from any edge or the corner; move with the grip. Arrow keys work on each. -->
     {#if !compact}
       {#each EDGES as edge (edge)}
@@ -721,27 +739,57 @@
   <div class="sr-only" role="status">{announcement}</div>
 </main>
 
-<div id="table-actions" class="table-menu" popover aria-label="Painting table menu">
-  {#if menu}<div class="menu-group">{@render menu()}</div>{/if}
+<div id="table-actions" class="table-menu" popover aria-label="Menu">
+  <!-- Same order everywhere: this party/piece · view · devices · help · account · leave. -->
+  {@render menu?.()}
   <div class="menu-group">
-    <h2>Table</h2>
-    <button type="button" onclick={openViews}>Saved views…</button>
+    <h2>View</h2>
+    {@render viewMenu?.()}
+    <div class="views" role="group" aria-label="Saved table layouts">
+      {#each savedViews as view (view.id)}<button type="button" aria-current={activeViewValue === view.id ? 'true' : undefined} onclick={() => { loadView(view.id); closeMenu(); }}>{view.name}{activeViewValue === view.id ? ' (in use)' : ''}</button>{/each}
+    </div>
+    {#if selectedView && !activeViewValue}<button type="button" disabled={layoutSaving || accountSyncing} onclick={() => void saveSelectedView()}>Save changes to “{savedViews.find((view) => view.id === selectedView)?.name}”</button>{/if}
+    <button type="button" onclick={openViews}>Manage saved layouts…</button>
+    <button type="button" onclick={() => { resetView(); closeMenu(); }}>Reset the table layout</button>
+    <label class="wheel-option"><input type="checkbox" bind:checked={wheelZoom} /> Scroll wheel zooms the canvas</label>
+    {#if !accountState.userId}
+      <!-- A linked device (an iPad holding your canvas) isn't signed in: linking never shares your account. -->
+      <p class="views-note">Layouts here are on this device only. Sign in on this device to use the layouts saved to your account.</p>
+    {/if}
     {@render tableSave()}
   </div>
+  {@render devicesMenu?.()}
   <div class="menu-group">
-    <h2>Painting</h2>
-    <button type="button" disabled={!selection.tool} onclick={() => { document.getElementById('table-actions')?.hidePopover(); void showSettings(); }}>Tool settings</button>
-    <button type="button" disabled={!selection.tool} onclick={() => { putDown(); document.getElementById('table-actions')?.hidePopover(); }}>Put tool down</button>
-    <label class="wheel-option"><input type="checkbox" bind:checked={wheelZoom} /> Scroll wheel zooms canvas</label>
-    <button type="button" onclick={() => { canvas?.downloadStrokes(); document.getElementById('table-actions')?.hidePopover(); }}>Export painting data</button>
+    <h2>Help</h2>
+    <button type="button" onclick={() => { closeMenu(); shortcuts?.showModal(); }}>Keyboard shortcuts</button>
+    <a href={site.contactUrl} target="_blank" rel="noopener noreferrer">Send feedback <span class="sr-only">(opens in a new tab)</span></a>
+    <button type="button" onclick={() => { canvas?.downloadStrokes(); closeMenu(); }}>Download painting data (for bug reports)</button>
   </div>
-  <!-- Account and site links sit last, after a separator, away from the painting actions. -->
+  <!-- Account and site links sit after the tools, away from the painting actions. -->
   <div class="menu-group account-group">
     <h2>Account</h2>
     <AccountControls />
     {#if utility}{@render utility()}{/if}
   </div>
+  {#if menuEnd}<div class="menu-group end-group">{@render menuEnd()}</div>{/if}
 </div>
+
+<!-- Keyboard shortcuts: everything the table listens for, in one place. Close returns focus. -->
+<dialog bind:this={shortcuts} class="shortcuts" aria-labelledby="shortcuts-title">
+  <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+  <dl>
+    <dt>Escape</dt><dd>Put the tool down, or close a panel</dd>
+    <dt>Space + drag</dt><dd>Move around the canvas</dd>
+    <dt>Alt + arrows</dt><dd>Move around the canvas</dd>
+    <dt>+ and −</dt><dd>Zoom in and out</dd>
+    <dt>Arrows</dt><dd>Move the brush cursor (on your turn)</dd>
+    <dt>Enter</dt><dd>Stamp the brush</dd>
+    <dt>Shift + arrows</dt><dd>Draw a line</dd>
+    <dt>Tab</dt><dd>Leave the canvas</dd>
+    {#if onsave}<dt>Cmd/Ctrl + S</dt><dd>Save</dd>{/if}
+  </dl>
+  <form method="dialog"><button type="submit">Close</button></form>
+</dialog>
 
 <style lang="scss">
   @use '../../styles/tokens' as *;
@@ -750,9 +798,6 @@
   /* The table is an app surface: no text selection or iOS callouts while you reach for tools (form fields still select). */
   .workbench { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; position: relative; width: 100%; height: 100svh; overflow: clip; isolation: isolate; background-image: linear-gradient(#1e0f0599, #1e0f0599), var(--wood); background-size: auto, 1000px; }
   .status-strip { position: absolute; inset: 0 0 auto; min-height: calc(72px * var(--ui-scale, 1)); display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 10px 20px; background: #0c0806ed; z-index: 40; }
-  .selected-tool > span, .selected-color > span { display: block; font-size: 12px; text-transform: uppercase; margin-bottom: 4px; color: #e8ddcc; }
-  .selected-tool strong { font-family: $font-display; font-size: clamp(18px, 1.6vw, 26px); text-transform: uppercase; }
-  .load-line { display: flex; align-items: center; gap: 10px; font-size: 14px; }
   .load-swatch { display: flex; width: 90px; height: 24px; border: 1px solid #ece3d3; }
   .load-swatch i { flex: 1; }
   .load-swatch.empty { background: linear-gradient(168deg, transparent 48%, #c05b4b 49% 51%, transparent 52%); }
@@ -836,14 +881,29 @@
   .grid-view.docked:not(.compact) .supply, .grid-view.compact .supply { height: 144px !important; min-height: 144px; }
   .grid-view.dock-both:not(.compact) .supplies { z-index: auto; }
   .docked:not(.compact) .supply { position: relative; inset: auto !important; width: 100% !important; height: 128px !important; }
-  .party-bar { flex: 0 1 auto; min-width: 0; display: flex; justify-content: flex-end; }
-  .party-bar:empty { display: none; }
-  .header-note { flex: 1 1 12rem; min-width: 0; margin: 0; font-size: 13px; line-height: 1.4; color: #e8ddcc; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
+  .workbench[hidden] { display: none; }
+  .status-strip { flex-wrap: wrap; }
+  /* Small screens: where-you-are, next step and Menu on one row; what's happening (timer) on the next. */
+  @media (max-width: 700px) {
+    .status-strip { gap: 6px 8px; padding: 6px 8px; }
+    .party-bar { order: 5; flex: 1 0 100%; justify-content: flex-start; }
+    .menu-button { padding: 6px 10px; }
+  }
+  .bar-banner { flex: 1 0 100%; min-width: 0; display: flex; justify-content: center; }
+  .bar-place, .bar-action { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; }
+  .bar-action { margin-left: auto; justify-content: flex-end; }
+  .party-bar { flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; }
+  .party-bar:empty, .bar-place:empty { display: none; }
+  /* In your hand: lives in the canvas toolbar (see PartyCanvas readout). */
+  .in-hand { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 4px 2px 2px; border-radius: 6px; background: #0c0806cc; }
+  .in-hand .tool-name { min-height: 44px; padding: 2px 10px; font-family: $font-display; font-size: 15px; text-transform: uppercase; }
+  .in-hand .load-name { font-size: 12px; color: #e8ddcc; white-space: nowrap; padding: 0 4px; }
+  .in-hand .put-down { min-height: 44px; min-width: 44px; padding: 0; font-size: 18px; line-height: 1; }
+  .in-hand .load-swatch { width: 44px; height: 18px; }
+  .header-note { flex: 1 1 8rem; min-width: 0; margin: 0; font-size: 12px; line-height: 1.35; color: #e8ddcc; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
   .header-note.fresh { color: #fff6e5; font-weight: 700; }
-  .save-status { flex: none; display: inline-flex; align-items: center; gap: 6px; margin: 0 0 0 auto; min-height: 32px; padding: 4px 10px; font-size: 12px; color: #e8ddcc; white-space: nowrap; border-color: #5d4d35; border-radius: 999px; background: #1c150fcc; }
-  .save-now.alone { margin-left: auto; }
-  .save-now { flex: none; min-height: 36px; padding: 4px 14px; font-size: 13px; font-weight: 700; }
-  .save-status + .save-now + .menu-button, .save-status + .menu-button { margin-left: 0; }
+  .save-status { flex: none; display: inline-flex; align-items: center; gap: 6px; margin: 0; min-height: 32px; padding: 4px 10px; font-size: 12px; color: #e8ddcc; white-space: nowrap; border-color: #5d4d35; border-radius: 999px; background: #1c150fcc; }
+  .save-now { flex: none; min-height: 44px; padding: 4px 14px; font-size: 13px; font-weight: 700; }
   .layout-save { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; padding-top: 8px; border-top: 1px solid #5d4d35; font-size: 12px; color: #e8ddcc; }
   .layout-save [role=status] { flex: 1 1 10rem; }
   .layout-save button { min-height: 36px; padding: 4px 10px; font-size: 12px; }
@@ -858,22 +918,27 @@
   .save-status.saving .dot, .save-status.autosaving .dot { background: #e8ddcc; animation: save-pulse 1s ease-in-out infinite alternate; }
   @keyframes save-pulse { from { opacity: .3; } to { opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .save-status .dot { animation: none !important; } }
-  .save-status + .menu-button { margin-left: 0; }
   /* Interface size (Settings) scales the controls, not the table. */
   .status-strip > *, .table-menu > * { zoom: var(--ui-scale, 1); }
-  .menu-button { flex: none; margin-left: auto; min-height: 40px; padding: 6px 16px; font-size: 14px; }
+  .menu-button { flex: none; min-height: 44px; padding: 6px 16px; font-size: 14px; }
   .account-group :global(.account-controls) { font-size: 13px; }
-  .view-control { position: relative; font-size: 13px; }
-  .view-control > button { padding: 10px; min-height: 44px; border: 1px solid #9d8c67; border-radius: 4px; cursor: pointer; }
-  .view-control > div { position: fixed; inset: calc(var(--header-height) + 4px) auto auto 12px; margin: 0; width: min(320px, calc(100vw - 24px)); max-height: min(60svh, calc(100svh - var(--header-height) - 16px)); overflow: auto; padding: 6px; color: #fff5e4; background: #21180f; border: 1px solid #9d8c67; }
   .views-note { margin: 6px 4px; font-size: 13px; line-height: 1.4; color: #e7d9bd; }
-  .view-control > div:popover-open { display: grid; gap: 4px; }
-  .view-control button { text-align: left; }
   .wheel-option input { width: 18px; height: 18px; accent-color: #eee935; }
   .workbench :global(input), .workbench :global(textarea) { -webkit-user-select: text; user-select: text; }
   .table-menu { position: fixed; inset: 96px 16px auto auto; width: min(calc(280px * var(--ui-scale, 1)), calc(100vw - 32px)); max-height: calc(100svh - 112px); overflow: auto; margin: 0; background: #21180f; color: #fff5e4; border: 1px solid #aa976a; border-radius: 6px; padding: 14px 16px 16px; box-shadow: 0 10px 28px #000a; }
+  .table-menu :global(.menu-group + .menu-group) { margin-top: 14px; padding-top: 14px; border-top: 1px solid #5d4d35; }
+  .table-menu :global(.menu-group h2) { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #e8ddcc; margin: 0 0 6px; }
+  .table-menu .views { display: grid; gap: 0; }
+  .table-menu .views button[aria-current='true'] { border-color: #f5ed37; }
+  .table-menu :global(.end-group > button) { color: #ffb3a8 !important; border-color: #c0605a !important; }
+  .shortcuts { width: min(30rem, calc(100vw - 24px)); padding: 20px; border: 1px solid #ae9974; border-radius: 8px; background: #221b14; color: #fff5e4; }
+  .shortcuts::backdrop { background: #100c08b3; }
+  .shortcuts h2 { margin: 0 0 12px; font-size: 1.25rem; }
+  .shortcuts dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0 0 16px; font-size: 14px; }
+  .shortcuts dt { font-weight: 700; }
+  .shortcuts dd { margin: 0; }
+  .shortcuts button:focus-visible { outline: 3px solid #f5ed37; outline-offset: 2px; }
   .table-menu h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #e8ddcc; margin: 0 0 6px; }
-  .menu-group + .menu-group { margin-top: 14px; padding-top: 14px; border-top: 1px solid #5d4d35; }
   .table-menu :global(.menu-group > button), .table-menu :global(.menu-group > a) { display: flex; align-items: center; width: 100%; min-height: 44px; margin: 4px 0; padding: 8px 12px; text-align: left; font: inherit; color: #fff5e5; background: #1c150fe8; border: 1px solid #9d8c67; border-radius: 4px; text-decoration: none; box-sizing: border-box; cursor: pointer; }
   .table-menu :global(.menu-group > button:disabled) { opacity: .5; cursor: default; }
   .table-menu :global(.menu-group > a:hover), .table-menu :global(.menu-group > button:not(:disabled):hover) { background: #2e2316; }
@@ -883,12 +948,10 @@
   .wheel-option { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; }
   .compact { height: auto; min-height: 100svh; overflow: visible; padding: 0 12px calc(144px + env(safe-area-inset-bottom, 0px)); }
   .compact .status-strip { position: relative; margin: 0 -12px; min-height: 88px; gap: 12px; flex-wrap: wrap; padding: 12px; }
-  .compact .selected-tool { flex: 1; min-width: 120px; }
-  .compact .selected-color { flex: 1; }
   .compact .canvas-frame { position: relative; inset: auto; width: min(100%, var(--frame-width)); height: var(--frame-height); margin: var(--toolbar-space) auto 32px; }
   .compact .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); align-items: start; gap: 12px; margin-bottom: 16px; }
   .compact .panels:empty { display: none; }
   .compact .supplies { display: grid; grid-template-columns: repeat(auto-fit, minmax(clamp(100px, 13vw, 168px), 1fr)); gap: 12px 8px; }
   .compact .supply { position: relative; inset: auto !important; width: 100% !important; height: clamp(122px, 12vw, 170px) !important; }
-  @media (max-width: 600px) { .paint-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } .status-strip { font-size: 12px; } .selected-tool strong { font-size: 18px; } .load-swatch { width: 60px; } }
+  @media (max-width: 600px) { .paint-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } .status-strip { font-size: 12px; } }
 </style>

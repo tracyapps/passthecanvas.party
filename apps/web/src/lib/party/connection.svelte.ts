@@ -78,6 +78,8 @@ export class PartyConnection {
   reconnecting = $state(false);
   /** The server refused this tab (a closed seat, a bad code, unlinked). Shown on the join screen. */
   refused = $state<string | null>(null);
+  /** The host ended the party (their name). Shown on the goodbye screen. */
+  ended = $state<string | null>(null);
 
   private socket: WebSocket | null = null;
   private partyId: string | null = null;
@@ -121,6 +123,7 @@ export class PartyConnection {
     this.partyId = partyId;
     this.leftOnPurpose = false;
     this.refused = null;
+    this.ended = null;
     const socket = new WebSocket(partySocketUrl(partyId));
     this.socket = socket;
     socket.addEventListener('open', () => {
@@ -254,6 +257,17 @@ export class PartyConnection {
       case 'passRequest':
         this.onPassRequest();
         break;
+      case 'ended':
+        // The host ended the party: don't try to reconnect, and forget the seat.
+        // "You" when you were the host who ended it (the goodbye screen says "You ended the party").
+        this.ended = this.me?.isHost ? 'You' : message.by;
+        this.leftOnPurpose = true;
+        if (this.retryTimer) clearTimeout(this.retryTimer);
+        if (this.partyId) saveSeat(this.partyId, null);
+        this.socket?.close();
+        this.socket = null;
+        this.forget();
+        break;
       case 'rejected':
         this.refused = message.message;
         this.reconnecting = false;
@@ -327,6 +341,12 @@ export class PartyConnection {
     const mine = this.youId ? after.assignments[this.youId] : undefined;
     const piece = after.pieces.find((p) => p.id === mine);
     const whose = piece ? (piece.ownerId === this.youId ? 'your own canvas' : `${piece.ownerName}'s canvas`) : '';
+    const wasHost = !!before?.members.find((m) => m.id === this.youId)?.isHost;
+    const isHost = !!after.members.find((m) => m.id === this.youId)?.isHost;
+    if (before && !wasHost && isHost) {
+      this.announcement = "You're the host now. The party tools are in the Menu, under This party.";
+      return;
+    }
     if (after.radio?.playing && (before?.radio?.streamUrl !== after.radio.streamUrl || !before?.radio?.playing)) {
       this.announcement = `Party radio: ${after.radio.stationName}. Open Radio to mute it or change your volume.`;
     } else if (before?.radio?.playing && !after.radio?.playing) {

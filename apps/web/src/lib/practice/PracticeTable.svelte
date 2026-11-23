@@ -418,15 +418,17 @@
   {saveState}
   onsave={() => void save()}
 >
+  {#snippet place()}
+    <!-- The title is the masking-tape label: click it to rename. -->
+    <label class="title-tape"><span class="sr-only">Title of this piece</span><input maxlength="80" bind:value={title} placeholder="Practice piece" /></label>
+  {/snippet}
   {#snippet menu()}
-    <h2>This piece</h2>
-    <label class="menu-title">Title <input maxlength="80" bind:value={title} /></label>
-    {#if signedIn}
-      <button type="button" disabled={saveKind === 'saving'} onclick={() => { closeMenu(); void save(); }}>{saveKind === 'saving' ? 'Saving…' : savedId ? 'Save' : 'Save to my pieces'}</button>
-    {/if}
-    <button type="button" onclick={() => { closeMenu(); void download(); }}>Download PNG</button>
-    <button type="button" onclick={() => openChooser()}>New canvas…</button>
-    {#if !signedIn}<p class="menu-note">Sign in from Account to save pieces. You can always download.</p>{/if}
+    <div class="menu-group">
+      <h2>This piece</h2>
+      <button type="button" onclick={() => { closeMenu(); void download(); }}>Download as a picture (PNG)</button>
+      <button type="button" onclick={() => openChooser()}>Start a new canvas…</button>
+      {#if !signedIn}<p class="menu-note">Sign in (under Account, below) to save pieces to your studio. You can always download.</p>{/if}
+    </div>
   {/snippet}
   {#snippet utility()}
     {#if signedIn}<a href="/account/practice">My practice pieces</a>{/if}
@@ -453,6 +455,7 @@
     </fieldset>
     <label class="field">Title <span class="hint">(optional)</span><input maxlength="80" placeholder="Practice piece" bind:value={pickTitle} /></label>
     <div class="actions">
+      {#if starting}<a class="back" href={signedIn ? '/account' : '/'}>{signedIn ? 'Back to your studio' : 'Back home'}</a>{/if}
       {#if !starting}<button type="button" onclick={() => chooser.close()}>Keep this canvas</button>{/if}
       {#if dirty && signedIn}<button type="button" onclick={() => { chooser.close(); void save(); }}>Save first</button>{/if}
       <button type="submit" class="primary">{starting ? 'Start painting' : dirty ? 'Clear and start new' : 'Start new canvas'}</button>
@@ -475,9 +478,11 @@
 
 <style lang="scss">
   @use '../../styles/tokens' as *;
+  @use '../../styles/mixins' as *;
 
-  .menu-title { display: grid; gap: 4px; margin: 4px 0 8px; font-size: 0.8125rem; }
-  .menu-title input { min-height: $tap-min; padding: 0 0.5rem; border-radius: 4px; border: 1px solid #9d8c67; background: #17100c; color: $cream; font: inherit; }
+  .title-tape { display: block; }
+  .title-tape input { @include tape-label; width: min(18rem, 40vw); min-height: $tap-min; margin: 0; border: 0; font-size: 1.125rem; cursor: text; }
+  .title-tape input:focus-visible { outline: 3px solid $focus; outline-offset: 2px; }
   .menu-note { margin: 6px 0 0; font-size: 0.75rem; line-height: 1.45; color: $cream-muted; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #e8ddcc; margin: 0 0 6px; }
 
@@ -501,6 +506,8 @@
   .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
   .actions button { min-height: $tap-min; padding: 0 1rem; border: 1px solid #9d8c67; border-radius: 4px; background: #1c150f; color: $cream; font: inherit; cursor: pointer; }
   .actions .primary { border: 0; border-radius: $radius-pill; background: $cream; color: $walnut-900; font-weight: 700; padding: 0 1.25rem; }
+  .actions .back { display: inline-grid; place-items: center; min-height: $tap-min; padding: 0 1rem; margin-right: auto; color: $cream; text-underline-offset: 3px; }
+  .actions .back:focus-visible { outline: 3px solid $focus; outline-offset: 2px; }
   .chooser :focus-visible { outline: 3px solid $focus; outline-offset: 2px; }
 
   .loading { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 1rem; background: #0c0806d9; }

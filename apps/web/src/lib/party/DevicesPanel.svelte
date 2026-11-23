@@ -11,7 +11,8 @@
   import type { DeviceDuty, DeviceScreen, LinkRole, MyDevice } from '@ptc/shared';
   import type { PartyConnection } from './connection.svelte';
 
-  let { party, partyId }: { party: PartyConnection; partyId: string } = $props();
+  /** start: open straight to a link code for this job (from a Menu item like "Video and room on my phone"). */
+  let { party, partyId, start = null }: { party: PartyConnection; partyId: string; start?: LinkRole | null } = $props();
 
   /** A window opened for "Open … in its own window", waiting for its code. */
   let pendingWindow: Window | null = null;
@@ -90,6 +91,14 @@
     status = '';
     party.send({ type: 'makeLink', role });
   }
+
+  // Opened for one job: make its code right away, so the QR is the first thing you see.
+  let started = false;
+  $effect(() => {
+    if (started || !start || !party.connected) return;
+    started = true;
+    if (party.link?.role !== start) makeLink(start);
+  });
 
   function openWindow(role: LinkRole) {
     // Open the window now, while this click still counts, or the browser blocks it.

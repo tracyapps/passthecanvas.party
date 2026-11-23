@@ -185,6 +185,10 @@ export type ClientMessage =
   | { type: 'unlinkDevice'; deviceId: string }
   /** Leaving on purpose: this device goes now (and you, if it was your last). */
   | { type: 'leave' }
+  /** Host only: hand the host role to someone who is here, then (usually) leave. */
+  | { type: 'makeHost'; memberId: string }
+  /** Host only: end the party for everyone. Everyone sees "The host ended the party". */
+  | { type: 'endParty' }
   | { type: 'start' } // host only
   | { type: 'setMyCanvas'; shape: CanvasShape } // anyone, lobby only: the shape of your own canvas
   | { type: 'setTurnSeconds'; seconds: number } // host only, lobby only
@@ -235,6 +239,8 @@ export type ServerMessage =
   | { type: 'timer'; secondsLeft: number }
   | { type: 'requestSnapshot'; round: number; canvasId: string }
   | { type: 'chat'; fromId: string; name: string; text: string; at: number }
+  /** The host ended the party. Everyone's connection closes after this. */
+  | { type: 'ended'; by: string }
   | { type: 'archiveSaved'; id: string; deleteKey: string } // to the host only: the private delete link
   | { type: 'looks'; looks: Record<string, string> } // on joining: everyone's avatar pictures
   | { type: 'look'; memberId: string; image: string | null }

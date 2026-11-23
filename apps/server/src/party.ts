@@ -404,6 +404,30 @@ class Party {
     this.sendDevices(memberId);
   }
 
+  /**
+   * The host ended the party: tell everyone, close every connection and drop
+   * the party (its strokes go with it, as when everyone leaves).
+   */
+  private endParty(by: string) {
+    this.broadcast({ type: 'ended', by });
+    // Forget everyone first, so closing their sockets below doesn't start
+    // "away" timers for a party that no longer exists.
+    const sockets: { close: () => void }[] = [];
+    for (const [id, session] of this.sessions) {
+      if (session.awayTimer) clearTimeout(session.awayTimer);
+      if (session.graceTimer) clearTimeout(session.graceTimer);
+      for (const device of session.devices.values()) if (device.ws) sockets.push(device.ws);
+      cancelLink(this.state.partyId, id);
+    }
+    this.sessions.clear();
+    this.watchers.clear();
+    this.state.members = [];
+    this.stopTimer();
+    if (this.passTimer) clearTimeout(this.passTimer);
+    parties.delete(this.state.partyId);
+    for (const ws of sockets) ws.close();
+  }
+
   private dropWatcher(deviceId: string) {
     this.watchers.delete(deviceId);
   }
@@ -567,6 +591,22 @@ class Party {
 
       case 'leave': {
         this.leaveFrom(fromId, fromDevice);
+        return;
+      }
+
+      case 'makeHost': {
+        // Host only, and only to someone who is actually here.
+        const next = this.member(msg.memberId);
+        if (!from.isHost || !next || next.id === fromId || next.away) return;
+        from.isHost = false;
+        next.isHost = true;
+        this.broadcastState();
+        return;
+      }
+
+      case 'endParty': {
+        if (!from.isHost) return;
+        this.endParty(from.name);
         return;
       }
 
